@@ -170,14 +170,6 @@ fn complete_pack<Find: gix_object::Find>(
         .map_err(crate::index::write::Error::from)?;
     writer.get_mut().truncate_and_seek(prepared.entries_end)?;
 
-    #[cfg(target_os = "motor")]
-    let alloc_limit_bytes = Some(
-        options
-            .alloc_limit_bytes
-            .unwrap_or(16 * 1024 * 1024)
-            .min(16 * 1024 * 1024),
-    );
-    #[cfg(not(target_os = "motor"))]
     let alloc_limit_bytes = options.alloc_limit_bytes;
     let mut lookup_buf = Vec::new();
     for object_id in std::mem::take(&mut prepared.missing_bases) {

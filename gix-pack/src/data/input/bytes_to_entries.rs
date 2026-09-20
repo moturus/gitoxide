@@ -123,11 +123,9 @@ where
             decompressor: &mut self.decompressor,
         };
 
-        #[cfg(target_os = "motor")]
-        let decoded_size_limit = Some(16 * 1024 * 1024);
-        #[cfg(not(target_os = "motor"))]
-        let decoded_size_limit = None;
-        let bytes_copied = copy_decompressed(&mut decompressed_reader, entry.decompressed_size, decoded_size_limit)?;
+        // Motor stops inflating one byte beyond the declared size instead of draining an oversized stream.
+        let bounded = cfg!(target_os = "motor");
+        let bytes_copied = copy_decompressed(&mut decompressed_reader, entry.decompressed_size, bounded)?;
 
         let pack_offset = self.offset;
         let compressed_size = decompressed_reader.decompressor.total_in();
@@ -276,27 +274,14 @@ where
     }
 }
 
-fn copy_decompressed(read: &mut impl io::Read, expected: u64, limit: Option<u64>) -> Result<u64, input::Error> {
-    let actual = match limit {
-        Some(limit) => {
-            if expected > limit {
-                return Err(input::Error::Io(
-                    io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        format!("pack entry declares {expected} decoded bytes, exceeding the {limit}-byte limit"),
-                    )
-                    .into(),
-                ));
-            }
-            let probe_limit = expected.checked_add(1).ok_or_else(|| {
-                input::Error::Io(
-                    io::Error::new(io::ErrorKind::InvalidData, "pack entry decoded size overflowed").into(),
-                )
-            })?;
-            let mut bounded = io::Read::take(&mut *read, probe_limit);
-            io::copy(&mut bounded, &mut io::sink())
-        }
-        None => io::copy(read, &mut io::sink()),
+fn copy_decompressed(read: &mut impl io::Read, expected: u64, bounded: bool) -> Result<u64, input::Error> {
+    let actual = if bounded {
+        let probe_limit = expected.checked_add(1).ok_or_else(|| {
+            input::Error::Io(io::Error::new(io::ErrorKind::InvalidData, "pack entry decoded size overflowed").into())
+        })?;
+        io::copy(&mut io::Read::take(&mut *read, probe_limit), &mut io::sink())
+    } else {
+        io::copy(read, &mut io::sink())
     }
     .map_err(gix_hash::io::Error::from)?;
     if actual != expected {
@@ -367,25 +352,15 @@ mod tests {
     use std::io;
 
     #[test]
-    fn decoded_size_limit_checks_declaration_and_actual_output() {
+    fn bounded_copy_stops_one_byte_beyond_the_declared_size() {
         let mut exact = io::Cursor::new(b"abc");
         assert_eq!(
-            super::copy_decompressed(&mut exact, 3, Some(3)).expect("exact declared size fits"),
+            super::copy_decompressed(&mut exact, 3, true).expect("exact declared size fits"),
             3
         );
 
-        let mut over_limit = io::Cursor::new(b"unread");
-        let error = super::copy_decompressed(&mut over_limit, 4, Some(3))
-            .expect_err("an over-limit declaration is rejected before reading");
-        assert!(matches!(
-            error,
-            super::input::Error::Io(gix_hash::io::Error::Io(err))
-                if err.kind() == io::ErrorKind::InvalidData
-        ));
-        assert_eq!(over_limit.position(), 0, "declaration is checked before reading");
-
         let mut oversized = io::Cursor::new(b"abcd-more-data");
-        let error = super::copy_decompressed(&mut oversized, 3, Some(3))
+        let error = super::copy_decompressed(&mut oversized, 3, true)
             .expect_err("actual output is bounded one byte beyond its declaration");
         assert!(matches!(
             error,
