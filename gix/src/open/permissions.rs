@@ -23,7 +23,7 @@ pub struct Config {
     /// on unix.
     pub git: bool,
     /// Whether to use the user configuration.
-    /// This is usually `~/.gitconfig` on unix.
+    /// This is `/user/cfg/gix.config` on Motor OS, and usually `~/.gitconfig` on unix.
     pub user: bool,
     /// Whether to use the configuration from environment variables.
     pub env: bool,

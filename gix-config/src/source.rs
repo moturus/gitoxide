@@ -94,6 +94,9 @@ impl Source {
                 None => gix_path::env::xdg_config("config", env_var),
             },
             User => env_var("GIT_CONFIG_GLOBAL").map(PathBuf::from).or_else(|| {
+                if cfg!(target_os = "motor") {
+                    return Some("/user/cfg/gix.config".into());
+                }
                 env_var("HOME")
                     .map(PathBuf::from)
                     .or_else(|| {

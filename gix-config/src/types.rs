@@ -24,7 +24,7 @@ pub enum Source {
     /// If `$XDG_CONFIG_HOME` is not set or empty, `$HOME/.config/git/config` will be used
     /// on unix.
     Git,
-    /// This is usually `~/.gitconfig` on unix.
+    /// This is `/user/cfg/gix.config` on Motor OS, and usually `~/.gitconfig` on unix.
     User,
     /// The configuration of the repository itself, located in `.git/config`.
     Local,

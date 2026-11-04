@@ -84,3 +84,28 @@ fn git_config_global() {
         );
     }
 }
+
+#[test]
+fn git_config_user() {
+    let location = Source::User.storage_location(&mut |name| match name {
+        "GIT_CONFIG_GLOBAL" => None,
+        "HOME" => Some("test-home".into()),
+        unexpected => unreachable!("unexpected env var: {unexpected}"),
+    });
+    let expected = if cfg!(target_os = "motor") {
+        Path::new("/user/cfg/gix.config")
+    } else {
+        Path::new("test-home/.gitconfig")
+    };
+    assert_eq!(location.as_deref(), Some(expected));
+}
+
+#[test]
+#[cfg(target_os = "motor")]
+fn git_config_user_without_home() {
+    let location = Source::User.storage_location(&mut |name| {
+        assert_eq!(name, "GIT_CONFIG_GLOBAL", "the native location does not depend on HOME");
+        None
+    });
+    assert_eq!(location.as_deref(), Some(Path::new("/user/cfg/gix.config")));
+}
