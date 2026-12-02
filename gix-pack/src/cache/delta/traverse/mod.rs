@@ -36,8 +36,6 @@ pub enum Error {
     Interrupted,
     #[error("Entry too large to fit in memory")]
     OutOfMemory,
-    #[error("Delta traversal exceeds the cumulative allocation allowance")]
-    AggregateAllocationLimit,
     #[error("Delta depth exceeds the supported range")]
     DeltaDepthOverflow,
     #[error(
@@ -195,7 +193,6 @@ where
         let ref_delta_children =
             (!ref_delta_children.is_empty()).then(|| OwnShared::new(Mutable::new(ref_delta_children)));
         let child_items = ItemSliceSync::new(&mut child_items_vec);
-        let allocation_budget = resolve::AllocationBudget::for_target(alloc_limit_bytes);
         // SAFETY: Both item slices come from the same Tree, whose child-index uniqueness invariant still holds.
         #[expect(unsafe_code)]
         unsafe {
@@ -212,7 +209,7 @@ where
                 inspect_object.clone(),
                 ref_delta_children.clone(),
                 object_hash,
-                &allocation_budget,
+                alloc_limit_bytes,
                 should_interrupt,
             )?;
         }
@@ -248,7 +245,12 @@ where
                         actual,
                     });
                 }
-                let bytes = allocation_budget.copy(data.data)?;
+                if alloc_limit_bytes.is_some_and(|limit| data.data.len() > limit) {
+                    return Err(Error::OutOfMemory);
+                }
+                let mut bytes = Vec::new();
+                bytes.try_reserve_exact(data.data.len())?;
+                bytes.extend_from_slice(data.data);
                 let children = threading::lock(ref_delta_children)
                     .remove(&base_id)
                     .ok_or(Error::UnresolvedRefDelta { base_id })?;
@@ -268,7 +270,7 @@ where
                         inspect_object.clone(),
                         Some(ref_delta_children.clone()),
                         object_hash,
-                        &allocation_budget,
+                        alloc_limit_bytes,
                         should_interrupt,
                     )?;
                 }
