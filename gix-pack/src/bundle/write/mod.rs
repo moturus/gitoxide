@@ -18,8 +18,6 @@ mod error;
 pub use error::Error;
 use gix_features::progress::prodash::DynNestedProgress;
 
-mod limited_file;
-use limited_file::LimitedFile;
 mod types;
 use types::PassThrough;
 pub use types::{Options, Outcome};
@@ -123,6 +121,14 @@ fn prepare_complete_and_write<Find: gix_object::Find>(
     })
 }
 
+fn truncate_and_seek(file: &mut gix_tempfile::Handle<gix_tempfile::handle::Writable>, len: u64) -> io::Result<()> {
+    file.with_mut(|temp| {
+        let file = temp.as_file_mut();
+        file.set_len(len)?;
+        file.seek(io::SeekFrom::Start(len)).map(|_| ())
+    })?
+}
+
 fn complete_pack<Find: gix_object::Find>(
     prepared: &mut crate::index::Prepared,
     data_file: &SharedTempFile,
@@ -147,7 +153,7 @@ fn complete_pack<Find: gix_object::Find>(
             .entries_end
             .checked_add(options.object_hash.len_in_bytes() as u64)
             .ok_or_else(|| io::Error::other("pack length overflowed"))?;
-        writer.get_mut().truncate_and_seek(end)?;
+        truncate_and_seek(writer.get_mut(), end)?;
         return Ok(pack_hash);
     }
 
@@ -157,18 +163,11 @@ fn complete_pack<Find: gix_object::Find>(
     let final_count_u32: u32 = final_count
         .try_into()
         .map_err(|_| crate::index::write::Error::IteratorInvariantTooManyObjects(final_count))?;
-    #[cfg(target_os = "motor")]
-    if final_count > 65_536 {
-        return Err(
-            crate::index::write::Error::Tree(crate::cache::delta::Error::EntryCountLimit { max_entries: 65_536 })
-                .into(),
-        );
-    }
     prepared
         .items
         .try_reserve_exact(prepared.missing_bases.len())
         .map_err(crate::index::write::Error::from)?;
-    writer.get_mut().truncate_and_seek(prepared.entries_end)?;
+    truncate_and_seek(writer.get_mut(), prepared.entries_end)?;
 
     let alloc_limit_bytes = options.alloc_limit_bytes;
     let mut lookup_buf = Vec::new();
@@ -285,10 +284,10 @@ impl crate::Bundle {
         let object_hash = options.object_hash;
         let data_file = Arc::new(parking_lot::Mutex::new(io::BufWriter::with_capacity(
             64 * 1024,
-            LimitedFile::for_target(match directory.as_ref() {
+            match directory.as_ref() {
                 Some(directory) => gix_tempfile::new(directory, ContainingDirectory::Exists, AutoRemove::Tempfile)?,
                 None => gix_tempfile::new(std::env::temp_dir(), ContainingDirectory::Exists, AutoRemove::Tempfile)?,
-            }),
+            },
         )));
         let pack = PassThrough {
             reader: interrupt::Read {
@@ -355,12 +354,10 @@ impl crate::Bundle {
             progress: progress::ThroughputOnDrop::new(read_progress),
         };
 
-        let data_file = Arc::new(parking_lot::Mutex::new(io::BufWriter::new(LimitedFile::for_target(
-            match directory.as_ref() {
-                Some(directory) => gix_tempfile::new(directory, ContainingDirectory::Exists, AutoRemove::Tempfile)?,
-                None => gix_tempfile::new(std::env::temp_dir(), ContainingDirectory::Exists, AutoRemove::Tempfile)?,
-            },
-        ))));
+        let data_file = Arc::new(parking_lot::Mutex::new(io::BufWriter::new(match directory.as_ref() {
+            Some(directory) => gix_tempfile::new(directory, ContainingDirectory::Exists, AutoRemove::Tempfile)?,
+            None => gix_tempfile::new(std::env::temp_dir(), ContainingDirectory::Exists, AutoRemove::Tempfile)?,
+        })));
         let object_hash = options.object_hash;
         let eight_pages = 4096 * 8;
         let pack = PassThrough {
@@ -466,7 +463,6 @@ impl crate::Bundle {
                             .into_inner()
                             .into_inner()
                             .map_err(|err| Error::from(err.into_error()))?
-                            .into_inner()
                             .persist(&data_path)?;
                         Some(keep_path)
                     };
@@ -517,7 +513,7 @@ fn new_pack_file_resolver(
 )> {
     let mut guard = data_file.lock();
     guard.flush()?;
-    let mapped_file = crate::mmap::read_only(&guard.get_mut().inner_mut().with_mut(|f| f.path().to_owned())?)?;
+    let mapped_file = crate::mmap::read_only(&guard.get_mut().with_mut(|f| f.path().to_owned())?)?;
     Ok((resolve_entry, mapped_file))
 }
 
